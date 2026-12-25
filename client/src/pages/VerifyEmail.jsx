@@ -53,7 +53,7 @@ export default function VerifyEmail() {
     return () => {
       mounted = false
     }
-  }, [token, dispatch, session.user, navigate])
+  }, [token, dispatch, session.user?.id, navigate])
 
   return (
     <div className="min-h-screen flex items-center justify-center p-4">
