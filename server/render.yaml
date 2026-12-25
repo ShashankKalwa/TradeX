@@ -12,6 +12,8 @@ services:
         sync: false # Set this to your MongoDB Atlas connection string with ?replicaSet=rs0
       - key: JWT_SECRET
         generateValue: true
+      - key: CLIENT_URL
+        sync: false # Set to your Vercel frontend URL, e.g. https://trade-x-ten-plum.vercel.app
       - key: ENABLE_JOBS
         value: "true"
       - key: MARKET_DATA_PROVIDER

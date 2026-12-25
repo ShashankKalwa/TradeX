@@ -7,7 +7,8 @@ import 'react-toastify/dist/ReactToastify.css'
 import { tick, hydrate } from './app/marketSlice.js'
 import { sweep, refreshBook, clearSweepFills } from './app/bookSlice.js'
 import { refreshUser } from './app/sessionSlice.js'
-import { startFeed, subscribe, stopFeed } from './engine/market.js'
+import { startFeed, subscribe, stopFeed, subscribeSymbols } from './engine/market.js'
+import { STOCKS } from './data/universe.js'
 
 import AppShell from './components/AppShell.jsx'
 import Login from './pages/Login.jsx'
@@ -44,16 +45,27 @@ export default function App() {
     return () => window.removeEventListener('focus', handleFocus)
   }, [session.user?.id, dispatch])
 
-  // Boot the feed: subscribe the store to price ticks, then start the clock.
+  // Boot quote state and subscribe the store to price ticks.
   useEffect(() => {
     dispatch(hydrate())
-    const unsub = subscribe((updates) => dispatch(tick(updates)))
-    startFeed(2000)
-    return () => {
-      unsub()
-      stopFeed()
-    }
+    return subscribe((updates) => dispatch(tick(updates)))
   }, [dispatch])
+
+  // Start the market feed only after authentication so /login never opens
+  // unauthenticated Socket.IO polling loops.
+  useEffect(() => {
+    if (!session.user) return
+    const regionSymbols = STOCKS.filter((s) => s.region === region).map((s) => s.symbol)
+    startFeed(2000, regionSymbols)
+    return () => stopFeed()
+  }, [session.user?.id])
+
+  // Keep socket subscriptions aligned with the active region (under the server's 25-symbol cap).
+  useEffect(() => {
+    if (!session.user) return
+    const regionSymbols = STOCKS.filter((s) => s.region === region).map((s) => s.symbol)
+    subscribeSymbols(regionSymbols)
+  }, [session.user?.id, region])
 
   // Load the book for the active region
   useEffect(() => {

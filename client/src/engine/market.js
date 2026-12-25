@@ -3,11 +3,44 @@ import { mulberry32, hashString, gauss } from './random.js'
 import { io } from 'socket.io-client'
 
 const USE_MOCK = import.meta.env.VITE_USE_MOCK_API === 'true';
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+
+function resolveSocketUrl() {
+  if (import.meta.env.VITE_SOCKET_URL) return import.meta.env.VITE_SOCKET_URL;
+  const raw = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return 'http://localhost:5000';
+  }
+}
+
+const SOCKET_URL = resolveSocketUrl();
 
 const state = new Map() // symbol -> quote
 const listeners = new Set()
 let socket = null;
+let subscribedSymbols = new Set();
+
+function normalizeSymbols(symbols = []) {
+  return [...new Set(symbols.filter(Boolean).map((s) => String(s).toUpperCase()))].slice(0, 25);
+}
+
+export function subscribeSymbols(symbols = []) {
+  const nextList = normalizeSymbols(symbols);
+  const nextSet = new Set(nextList);
+
+  if (USE_MOCK || !socket || !socket.connected) {
+    subscribedSymbols = nextSet;
+    return;
+  }
+
+  const toUnsub = [...subscribedSymbols].filter((s) => !nextSet.has(s));
+  const toSub = nextList.filter((s) => !subscribedSymbols.has(s));
+
+  if (toUnsub.length) socket.emit('unsubscribe', toUnsub);
+  if (toSub.length) socket.emit('subscribe', toSub);
+  subscribedSymbols = nextSet;
+}
 
 function seedQuote(s) {
   const rand = mulberry32(hashString(s.symbol + ':day'))
@@ -78,17 +111,65 @@ export function tick() {
 }
 
 let timer = null
-export function startFeed(intervalMs = 2000) {
+export function startFeed(intervalMs = 2000, symbols) {
   if (!USE_MOCK) {
-    if (socket) return;
-    const session = JSON.parse(localStorage.getItem('tradex.session')); socket = io(API_URL, { auth: { token: session?.token } });
-    socket.on('priceUpdate', (updates) => {
-      // updates is { SYMBOL: { price, tickDir, ... } }
-      for (const [sym, u] of Object.entries(updates)) {
-        const current = state.get(sym) || {};
-        state.set(sym, { ...current, ...u });
+    if (symbols) subscribedSymbols = new Set(normalizeSymbols(symbols));
+    if (socket) {
+      if (socket.connected && subscribedSymbols.size) {
+        socket.emit('subscribe', [...subscribedSymbols]);
       }
-      for (const fn of listeners) fn(updates);
+      return;
+    }
+    let session = null;
+    try {
+      session = JSON.parse(localStorage.getItem('tradex.session') || 'null');
+    } catch {
+      session = null;
+    }
+    if (!session?.token) return;
+
+    socket = io(SOCKET_URL, {
+      auth: { token: session.token },
+      withCredentials: true,
+      reconnectionAttempts: 5,
+      reconnectionDelay: 2000,
+      reconnectionDelayMax: 15000
+    });
+    socket.on('connect', () => {
+      if (subscribedSymbols.size) {
+        socket.emit('subscribe', [...subscribedSymbols]);
+      }
+    });
+    socket.on('connect_error', (err) => {
+      if (err?.message === 'Authentication required' || err?.message === 'Account suspended') {
+        stopFeed();
+      }
+    });
+    socket.on('price_update', (quote) => {
+      if (!quote?.symbol || !Number.isFinite(quote.price)) return;
+      const sym = String(quote.symbol).toUpperCase();
+      const current = state.get(sym) || { symbol: sym, dayHigh: quote.price, dayLow: quote.price };
+      const tickDir =
+        current.price == null
+          ? 0
+          : quote.price > current.price
+            ? 1
+            : quote.price < current.price
+              ? -1
+              : current.tickDir || 0;
+      const updated = {
+        ...current,
+        ...quote,
+        symbol: sym,
+        prevClose: Number.isFinite(quote.prevClose) ? quote.prevClose : current.prevClose,
+        dayHigh: Number.isFinite(current.dayHigh) ? Math.max(current.dayHigh, quote.price) : quote.price,
+        dayLow: Number.isFinite(current.dayLow) ? Math.min(current.dayLow, quote.price) : quote.price,
+        tickDir,
+        lastTickAt: quote.timestamp || Date.now()
+      };
+      state.set(sym, updated);
+      const batch = { [sym]: updated };
+      for (const fn of listeners) fn(batch);
     });
     return;
   }
